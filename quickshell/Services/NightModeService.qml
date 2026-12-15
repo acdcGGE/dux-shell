@@ -11,6 +11,11 @@ import qs.Services
 Singleton {
     id: root
     readonly property var log: Log.scoped("NightModeService")
+    readonly property int minColorTemperature: 1000
+    readonly property int maxNightTemperature: 6000
+    readonly property int maxColorTemperature: 10000
+    readonly property int neutralColorTemperature: 6500
+    readonly property int defaultNightTemperature: 4000
 
     property bool nightModeEnabled: false
     property bool nightModePaused: false
@@ -116,7 +121,7 @@ Singleton {
         if (!excludedApps.length)
             return false;
 
-        const desktopId = DesktopEntries.heuristicLookup(Paths.moddedAppId(appId))?.id ?? "";
+        const desktopId = appId ? DesktopEntries.heuristicLookup(Paths.moddedAppId(appId))?.id ?? "" : "";
         return excludedApps.some(excludedId => Paths.isAppIdMatch(appId, excludedId, desktopId));
     }
 
@@ -170,7 +175,7 @@ Singleton {
     }
 
     function applyNightModeDirectly() {
-        const temperature = SessionData.nightModeTemperature || 4000;
+        const temperature = SessionData.nightModeTemperature || root.defaultNightTemperature;
 
         DMSService.sendRequest("wayland.gamma.setManualTimes", {
             "sunrise": null,
@@ -222,8 +227,8 @@ Singleton {
     }
 
     function startTimeBasedMode() {
-        const temperature = SessionData.nightModeTemperature || 4000;
-        const highTemp = SessionData.nightModeHighTemperature || 6500;
+        const temperature = SessionData.nightModeTemperature || root.defaultNightTemperature;
+        const highTemp = SessionData.nightModeHighTemperature || root.neutralColorTemperature;
         const sunriseHour = SessionData.nightModeEndHour;
         const sunriseMinute = SessionData.nightModeEndMinute;
         const sunsetHour = SessionData.nightModeStartHour;
@@ -267,8 +272,8 @@ Singleton {
     }
 
     function startLocationBasedMode() {
-        const temperature = SessionData.nightModeTemperature || 4000;
-        const highTemp = SessionData.nightModeHighTemperature || 6500;
+        const temperature = SessionData.nightModeTemperature || root.defaultNightTemperature;
+        const highTemp = SessionData.nightModeHighTemperature || root.neutralColorTemperature;
 
         DMSService.sendRequest("wayland.gamma.setManualTimes", {
             "sunrise": null,
@@ -392,7 +397,7 @@ Singleton {
 
     Timer {
         id: gammaAdjustTimer
-        interval: 250
+        interval: Timing.debounceLong
         repeat: false
         onTriggered: applyGammaAdjustments()
     }
@@ -400,7 +405,7 @@ Singleton {
     Timer {
         id: restartTimer
         property string nextAction: ""
-        interval: 250
+        interval: Timing.debounceLong
         repeat: false
 
         onTriggered: {
@@ -415,26 +420,21 @@ Singleton {
 
     Timer {
         id: resumeRecoveryTimer
-        interval: 400
+        interval: Timing.resumeRecoverySchedule[0]
         repeat: false
 
         onTriggered: {
             runResumeRecoveryPass();
             resumeRecoveryAttempt++;
 
-            switch (resumeRecoveryAttempt) {
-            case 1:
-                interval = 1400;
-                restart();
-                return;
-            case 2:
-                interval = 2600;
-                restart();
+            if (resumeRecoveryAttempt >= Timing.resumeRecoverySchedule.length) {
+                resumeRecoveryAttempt = 0;
+                interval = Timing.resumeRecoverySchedule[0];
                 return;
             }
 
-            resumeRecoveryAttempt = 0;
-            interval = 400;
+            interval = Timing.resumeRecoverySchedule[resumeRecoveryAttempt];
+            restart();
         }
     }
 
@@ -472,7 +472,7 @@ Singleton {
 
         function onSessionResumed() {
             resumeRecoveryAttempt = 0;
-            resumeRecoveryTimer.interval = 400;
+            resumeRecoveryTimer.interval = Timing.resumeRecoverySchedule[0];
             resumeRecoveryTimer.restart();
         }
     }
@@ -659,13 +659,13 @@ Singleton {
 
         function setTargetTemp(value: string): string {
             if (!value)
-                return "Usage: night setTargetTemp <1000-6000>";
+                return "Usage: night setTargetTemp <" + root.minColorTemperature + "-" + root.maxNightTemperature + ">";
 
             const temp = parseInt(value);
             if (isNaN(temp))
                 return "Invalid temperature: " + value;
-            if (temp < 1000 || temp > 6000)
-                return "Temperature must be between 1000K and 6000K";
+            if (temp < root.minColorTemperature || temp > root.maxNightTemperature)
+                return "Temperature must be between " + root.minColorTemperature + "K and " + root.maxNightTemperature + "K";
 
             const rounded = Math.round(temp / 500) * 500;
             if (rounded > SessionData.nightModeHighTemperature)
@@ -690,13 +690,13 @@ Singleton {
 
         function setDayTemp(value: string): string {
             if (!value)
-                return "Usage: night setDayTemp <1000-6500>";
+                return "Usage: night setDayTemp <" + root.minColorTemperature + "-" + root.neutralColorTemperature + ">";
 
             const temp = parseInt(value);
             if (isNaN(temp))
                 return "Invalid temperature: " + value;
-            if (temp < 1000 || temp > 6500)
-                return "Temperature must be between 1000K and 6500K";
+            if (temp < root.minColorTemperature || temp > root.neutralColorTemperature)
+                return "Temperature must be between " + root.minColorTemperature + "K and " + root.neutralColorTemperature + "K";
 
             const rounded = Math.round(temp / 500) * 500;
             if (rounded < SessionData.nightModeTemperature)

@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import qs.Common
+import qs.Modals.Common
 import qs.Services
 import qs.DCommon.Widgets
 import qs.Modules.Settings.Widgets
@@ -13,9 +14,10 @@ Item {
     LayoutMirroring.childrenInherit: true
 
     property var parentModal: null
+    readonly property SettingsKeyListDialog keyEditorDialog: keyEditor
 
     readonly property string globalUri: "fcitx://config/global"
-    readonly property bool editable: Fcitx5Service.editable
+    readonly property bool editable: Fcitx5Service.configurable
     readonly property var addonIcons: ({
             "0": "language",
             "3": "extension",
@@ -30,6 +32,8 @@ Item {
     property var layoutChoices: null
     property var globalSchema: null
     property var globalValue: ({})
+    property bool restartPending: false
+    property bool restarting: false
 
     readonly property var items: group?.items ?? []
     readonly property bool needsLayouts: items.some(item => !Fcitx5Schema.isKeyboardIM(item.name))
@@ -194,16 +198,37 @@ Item {
             if (addonModel.count > 0) {
                 for (let i = 0; i < addonModel.count; i++) {
                     const fresh = result.addons.find(addon => addon.uniqueName === addonModel.get(i).uniqueName);
-                    if (fresh)
-                        addonModel.setProperty(i, "addonEnabled", fresh.enabled);
+                    if (!fresh)
+                        continue;
+                    addonModel.setProperty(i, "addonEnabled", fresh.enabled);
+                    addonModel.setProperty(i, "loadedEnabled", fresh.loaded);
                 }
+                root.updateRestartPending();
                 return;
             }
-            const shown = result.addons.filter(addon => root.addonIcons[addon.category] !== undefined);
+            // disabling dbus would cut off this page
+            const shown = result.addons.filter(addon => root.addonIcons[addon.category] !== undefined && addon.uniqueName !== "dbus");
             shown.sort((a, b) => a.category !== b.category ? a.category - b.category : a.name.localeCompare(b.name));
             shown.forEach(addon => addonModel.append(Object.assign({}, addon, {
-                    "addonEnabled": addon.enabled
+                    "addonEnabled": addon.enabled,
+                    "loadedEnabled": addon.loaded
                 })));
+            root.updateRestartPending();
+        });
+    }
+
+    function requestAddonEnabled(index, enabled) {
+        if (enabled || addonModel.get(index).uniqueName !== "notificationitem") {
+            setAddonEnabled(index, enabled);
+            return;
+        }
+        trayDisableConfirm.showWithOptions({
+            "title": I18n.tr("Disable the tray icon plugin?", "fcitx5 settings: warning title"),
+            "message": I18n.tr("DMS follows input method changes through this tray icon, so the input method OSD and indicators stop updating. To only remove the icon from the tray, cancel and turn on \"Hide fcitx5 tray icon\" instead.", "fcitx5 settings: warning when disabling the notificationitem plugin"),
+            "confirmText": I18n.tr("Disable anyway", "fcitx5 settings: confirm disabling the tray icon plugin"),
+            "cancelText": I18n.tr("Cancel"),
+            "danger": true,
+            "onConfirm": () => root.setAddonEnabled(index, false)
         });
     }
 
@@ -213,6 +238,28 @@ Item {
             "name": addonModel.get(index).uniqueName,
             "enabled": enabled
         }, () => root.loadAddons());
+        updateRestartPending();
+    }
+
+    function updateRestartPending() {
+        for (let i = 0; i < addonModel.count; i++) {
+            const addon = addonModel.get(i);
+            if (addon.addonEnabled !== addon.loadedEnabled) {
+                restartPending = true;
+                return;
+            }
+        }
+        restartPending = false;
+    }
+
+    function restartFcitx5() {
+        if (restarting)
+            return;
+        restarting = true;
+        Fcitx5Service.request("restart", null, () => {
+            restarting = false;
+            root.load();
+        });
     }
 
     function loadLayouts() {
@@ -286,6 +333,10 @@ Item {
         id: addonModel
     }
 
+    ConfirmModal {
+        id: trayDisableConfirm
+    }
+
     LazyLoader {
         id: pickerLoader
 
@@ -312,10 +363,15 @@ Item {
         }
     }
 
+    SettingsKeyListDialog {
+        id: keyEditor
+        parent: root.parentModal?.dialogHostFor(root) ?? root
+    }
+
     SettingsRenameDialog {
         id: renameDialog
 
-        parent: root.parentModal?.modalFocusScope ?? root
+        parent: root.parentModal?.dialogHostFor(root) ?? root
         title: I18n.tr("Rename")
         onAccepted: name => root.renameGroup(root.renameTarget, name)
     }
@@ -323,199 +379,230 @@ Item {
     SettingsPage {
         SettingsNoteRow {
             visible: !root.editable
-            text: I18n.tr("Update DMS to configure fcitx5 from here", "Tip displayed when dms core is too old for fcitx5")
+            text: Fcitx5Service.capable ? I18n.tr("fcitx5 is not running", "fcitx5 settings: shown when the fcitx5 daemon is not running") : I18n.tr("Update DMS to configure fcitx5 from here", "Tip displayed when dms core is too old for fcitx5")
         }
 
-        SettingsCard {
-            width: parent.width
-            visible: root.editable
-            tags: ["fcitx5", "input method", "group"]
-            title: I18n.tr("Groups")
-            settingKey: "fcitx5Groups"
-            iconName: "folder"
+        SettingsDeferred {
+            when: root.editable
 
-            headerActions: DButton {
-                text: I18n.tr("Add")
-                iconName: "add"
-                buttonHeight: Theme.buttonHeightXS
-                onClicked: root.addGroup()
-            }
+            SettingsCard {
+                width: parent.width
+                tags: ["fcitx5", "input method", "group"]
+                title: I18n.tr("Groups")
+                settingKey: "fcitx5Groups"
+                iconName: "folder"
 
-            Repeater {
-                model: root.groupNames
+                headerActions: DButton {
+                    text: I18n.tr("Add")
+                    iconName: "add"
+                    buttonHeight: Theme.buttonHeightXS
+                    onClicked: root.addGroup()
+                }
 
-                delegate: SettingsInstanceRow {
-                    required property string modelData
+                Repeater {
+                    model: root.groupNames
 
-                    title: modelData
-                    summary: root.activeGroup === modelData ? I18n.tr("Active") : ""
-                    selected: root.selectedGroup === modelData
-                    toggleVisible: false
-                    deletable: root.groupNames.length > 1
-                    onClicked: {
-                        root.selectedGroup = modelData;
-                        root.loadGroup(modelData);
-                    }
-                    onDeleteRequested: root.groupRequest("removeGroup", modelData)
+                    delegate: SettingsInstanceRow {
+                        required property string modelData
 
-                    DActionButton {
-                        anchors.verticalCenter: parent.verticalCenter
-                        iconName: "edit"
-                        tooltipText: I18n.tr("Rename")
+                        title: modelData
+                        summary: root.activeGroup === modelData ? I18n.tr("Active") : ""
+                        selected: root.selectedGroup === modelData
+                        toggleVisible: false
+                        deletable: root.groupNames.length > 1
                         onClicked: {
-                            root.renameTarget = modelData;
-                            renameDialog.show(modelData);
+                            root.selectedGroup = modelData;
+                            root.loadGroup(modelData);
+                        }
+                        onDeleteRequested: root.groupRequest("removeGroup", modelData)
+
+                        DActionButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            iconName: "edit"
+                            tooltipText: I18n.tr("Rename")
+                            onClicked: {
+                                root.renameTarget = modelData;
+                                renameDialog.show(modelData);
+                            }
                         }
                     }
                 }
             }
         }
 
-        SettingsCard {
-            width: parent.width
-            visible: root.editable
-            tags: ["fcitx5", "input method", "ime", "layout", "language"]
-            title: root.selectedGroup
-            settingKey: "fcitx5InputMethods"
-            iconName: "language"
+        SettingsDeferred {
+            when: root.editable
 
-            headerActions: DButton {
-                text: I18n.tr("Add")
-                iconName: "add"
-                buttonHeight: Theme.buttonHeightXS
-                onClicked: root.showPicker()
-            }
+            SettingsCard {
+                width: parent.width
+                tags: ["fcitx5", "input method", "ime", "layout", "language"]
+                title: root.selectedGroup
+                settingKey: "fcitx5InputMethods"
+                iconName: "language"
 
-            SettingsReorderList {
-                id: imList
-
-                model: root.items
-                onReordered: indices => root.saveItems(Fcitx5Schema.applyOrder(root.items, indices))
-
-                delegate: SettingsReorderRow {
-                    id: imRow
-
-                    required property var modelData
-                    readonly property bool hasLayout: !Fcitx5Schema.isKeyboardIM(modelData.name) && (root.layoutChoices?.values.length ?? 0) > 0
-
-                    reorderList: imList
-                    title: root.imName(modelData.name)
-                    subtitle: root.catalog[modelData.name]?.nativeName ?? ""
-
-                    DDropdown {
-                        // DDropdown assigns currentValue on selection, which would drop a binding on it.
-                        readonly property string syncedValue: Fcitx5Schema.layoutKey(imRow.modelData.layout)
-
-                        onSyncedValueChanged: currentValue = syncedValue
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: imRow.hasLayout
-                        backgroundColor: SettingsMetrics.controlSurface
-                        enableFuzzySearch: true
-                        options: root.layoutChoices?.labels ?? []
-                        optionValues: root.layoutChoices?.values ?? []
-                        Accessible.name: I18n.tr("Keyboard layout")
-                        onValueChanged: value => root.saveItems(root.items.map((item, i) => i === imRow.index ? {
-                                    "name": item.name,
-                                    "layout": Fcitx5Schema.layoutFromKey(value)
-                                } : item))
-                    }
-
-                    DActionButton {
-                        anchors.verticalCenter: parent.verticalCenter
-                        iconName: "close"
-                        iconColor: Theme.error
-                        enabled: root.items.length > 1
-                        tooltipText: I18n.tr("Remove")
-                        onClicked: root.saveItems(root.items.filter((_, i) => i !== imRow.index))
-                    }
+                headerActions: DButton {
+                    text: I18n.tr("Add")
+                    iconName: "add"
+                    buttonHeight: Theme.buttonHeightXS
+                    onClicked: root.showPicker()
                 }
-            }
-        }
 
-        SettingsCard {
-            width: parent.width
-            visible: root.editable && root.behaviorRows.length > 0
-            tags: ["fcitx5", "input method", "behavior", "preedit", "share", "state"]
-            title: I18n.tr("Behavior")
-            settingKey: "fcitx5Behavior"
-            iconName: "tune"
-            collapsible: true
+                SettingsReorderList {
+                    id: imList
 
-            Repeater {
-                model: root.behaviorRows
+                    model: root.items
+                    onReordered: indices => root.saveItems(Fcitx5Schema.applyOrder(root.items, indices))
 
-                delegate: Fcitx5Row {
-                    required property var modelData
+                    delegate: SettingsReorderRow {
+                        id: imRow
 
-                    row: modelData
-                    value: Fcitx5Schema.getPath(root.globalValue, modelData.path)
-                    onValueEdited: (path, value) => root.saveGlobal(path, value)
-                }
-            }
-        }
+                        required property var modelData
+                        readonly property bool hasLayout: !Fcitx5Schema.isKeyboardIM(modelData.name) && (root.layoutChoices?.values.length ?? 0) > 0
 
-        SettingsCard {
-            width: parent.width
-            visible: root.editable && root.hotkeyRows.length > 0
-            tags: ["fcitx5", "input method", "hotkey", "shortcut", "toggle", "switch"]
-            title: I18n.tr("Keyboard shortcuts")
-            settingKey: "fcitx5Hotkeys"
-            iconName: "keyboard_command_key"
-            collapsible: true
-            expanded: false
+                        reorderList: imList
+                        title: root.imName(modelData.name)
+                        subtitle: root.catalog[modelData.name]?.nativeName ?? ""
 
-            Repeater {
-                model: root.hotkeyRows
+                        DDropdown {
+                            // DDropdown assigns currentValue on selection, which would drop a binding on it.
+                            readonly property string syncedValue: Fcitx5Schema.layoutKey(imRow.modelData.layout)
 
-                delegate: Fcitx5Row {
-                    required property var modelData
-
-                    row: modelData
-                    value: Fcitx5Schema.getPath(root.globalValue, modelData.path)
-                    onValueEdited: (path, value) => root.saveGlobal(path, value)
-                }
-            }
-        }
-
-        SettingsCard {
-            width: parent.width
-            visible: root.editable && addonModel.count > 0
-            tags: ["fcitx5", "input method", "plugin", "addon", "module"]
-            title: I18n.tr("Plugins")
-            settingKey: "fcitx5Plugins"
-            iconName: "extension"
-            collapsible: true
-
-            Repeater {
-                model: addonModel
-
-                delegate: SettingsSplitRow {
-                    required property int index
-                    required property string uniqueName
-                    required property string name
-                    required property string comment
-                    required property int category
-                    required property bool configurable
-                    required property bool addonEnabled
-
-                    iconName: root.addonIcons[category]
-                    iconColor: checked ? Theme.primary : Theme.onSurfaceVariant
-                    title: name
-                    subtitle: comment
-                    navigable: configurable
-                    clickable: true
-                    checked: addonEnabled
-                    onNavigated: keyboard => {
-                        if (!configurable) {
-                            root.setAddonEnabled(index, !checked);
-                            return;
+                            onSyncedValueChanged: currentValue = syncedValue
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: imRow.hasLayout
+                            backgroundColor: SettingsMetrics.controlSurface
+                            enableFuzzySearch: true
+                            options: root.layoutChoices?.labels ?? []
+                            optionValues: root.layoutChoices?.values ?? []
+                            Accessible.name: I18n.tr("Keyboard layout")
+                            onValueChanged: value => root.saveItems(root.items.map((item, i) => i === imRow.index ? {
+                                        "name": item.name,
+                                        "layout": Fcitx5Schema.layoutFromKey(value)
+                                    } : item))
                         }
-                        SettingsUiState.selectedFcitx5Addon = uniqueName;
-                        SettingsUiState.selectedFcitx5AddonTitle = name;
-                        root.parentModal?.navigateTo("fcitx5_addon", keyboard);
+
+                        DActionButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            iconName: "close"
+                            iconColor: Theme.error
+                            enabled: root.items.length > 1
+                            tooltipText: I18n.tr("Remove")
+                            onClicked: root.saveItems(root.items.filter((_, i) => i !== imRow.index))
+                        }
                     }
-                    onToggled: value => root.setAddonEnabled(index, value)
                 }
+            }
+        }
+
+        SettingsDeferred {
+            when: root.editable
+
+            SettingsCard {
+                width: parent.width
+                tags: ["fcitx5", "input method", "behavior", "preedit", "share", "state"]
+                title: I18n.tr("Behavior")
+                settingKey: "fcitx5Behavior"
+                iconName: "tune"
+                collapsible: true
+
+                SettingsToggleRow {
+                    tab: "fcitx5"
+                    tags: ["fcitx5", "input method", "tray", "icon", "hide"]
+                    settingKey: "hideFcitx5TrayIcon"
+                    text: I18n.tr("Hide fcitx5 tray icon")
+                    checked: SettingsData.hideFcitx5TrayIcon
+                    onToggled: checked => SettingsData.set("hideFcitx5TrayIcon", checked)
+                }
+
+                Repeater {
+                    model: root.behaviorRows
+
+                    delegate: Fcitx5Row {
+                        required property var modelData
+
+                        row: modelData
+                        keyEditor: root.keyEditorDialog
+                        value: Fcitx5Schema.getPath(root.globalValue, modelData.path)
+                        onValueEdited: (path, value) => root.saveGlobal(path, value)
+                    }
+                }
+            }
+        }
+
+        SettingsDeferred {
+            when: root.editable && root.hotkeyRows.length > 0
+
+            SettingsCard {
+                width: parent.width
+                tags: ["fcitx5", "input method", "hotkey", "shortcut", "toggle", "switch"]
+                title: I18n.tr("Keyboard shortcuts")
+                settingKey: "fcitx5Hotkeys"
+                iconName: "keyboard_command_key"
+                collapsible: true
+                expanded: false
+
+                Repeater {
+                    model: root.hotkeyRows
+
+                    delegate: Fcitx5Row {
+                        required property var modelData
+
+                        row: modelData
+                        keyEditor: root.keyEditorDialog
+                        value: Fcitx5Schema.getPath(root.globalValue, modelData.path)
+                        onValueEdited: (path, value) => root.saveGlobal(path, value)
+                    }
+                }
+            }
+        }
+
+        SettingsDeferred {
+            when: root.editable && addonModel.count > 0
+
+            SettingsCard {
+                width: parent.width
+                tags: ["fcitx5", "input method", "plugin", "addon", "module"]
+                title: I18n.tr("Plugins")
+                settingKey: "fcitx5Plugins"
+                iconName: "extension"
+                collapsible: true
+
+                Repeater {
+                    model: addonModel
+
+                    delegate: SettingsSplitRow {
+                        required property int index
+                        required property string uniqueName
+                        required property string name
+                        required property string comment
+                        required property int category
+                        required property bool configurable
+                        required property bool addonEnabled
+
+                        iconName: root.addonIcons[category]
+                        iconColor: checked ? Theme.primary : Theme.onSurfaceVariant
+                        title: name
+                        subtitle: comment
+                        navigable: configurable
+                        checked: addonEnabled
+                        onNavigated: keyboard => {
+                            SettingsUiState.selectedFcitx5Addon = uniqueName;
+                            SettingsUiState.selectedFcitx5AddonTitle = name;
+                            root.parentModal?.navigateTo("fcitx5_addon", keyboard);
+                        }
+                        onToggled: value => root.requestAddonEnabled(index, value)
+                    }
+                }
+            }
+        }
+
+        SettingsFabBar {
+            shown: root.restartPending
+
+            DFab {
+                text: I18n.tr("Restart", "fcitx5 settings: restart fcitx5 to apply addon changes")
+                iconName: "restart_alt"
+                onClicked: root.restartFcitx5()
             }
         }
     }

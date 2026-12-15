@@ -67,11 +67,12 @@ Item {
         showPadding: root.workspaceOption("showWorkspacePadding")
         paddingCount: root.workspaceOption("workspacePaddingCount")
         showSpecial: root.workspaceOption("showSpecialWorkspaces")
+        showEmpty: root.workspaceOption("showEmptyWorkspaces")
         reverseScrolling: root.workspaceOption("reverseScrolling")
     }
 
     readonly property bool traySlotEnabled: (root.controller.homeLeftGroups.indexOf("tray") !== -1 || root.controller.homeRightGroups.indexOf("tray") !== -1)
-    readonly property var allTrayItems: traySlotEnabled ? TrayMenuManager.filterEnvHidden(SystemTray.items.values) : []
+    readonly property var allTrayItems: traySlotEnabled ? TrayMenuManager.filterHidden(SystemTray.items.values) : []
     readonly property var allSortedTrayItems: TrayMenuManager.sortByPreferredOrder(allTrayItems, SessionData.trayItemOrder)
     // Same options as the bar's tray widget (a satellite entry on island bars)
     readonly property var trayWidgetData: SettingsData.barWidgetEntry(root.controller.barConfig, "systemTray")
@@ -321,7 +322,7 @@ Item {
             if (!NetworkService.wifiAvailable || !NetworkService.networkAvailable)
                 return Theme.surfaceTextMedium;
             if (NetworkService.wifiToggling || NetworkService.isWifiConnecting || NetworkService.wifiConnected)
-                return Theme.primary;
+                return Theme.widgetActiveIconColor;
             if (!NetworkService.wifiEnabled)
                 return Theme.surfaceTextMedium;
             return Theme.surfaceText;
@@ -329,7 +330,7 @@ Item {
 
         if (!BluetoothService.available || !BluetoothService.enabled)
             return Theme.surfaceTextMedium;
-        return (BluetoothService.connected || BluetoothService.connecting) ? Theme.primary : Theme.surfaceText;
+        return (BluetoothService.connected || BluetoothService.connecting) ? Theme.widgetActiveIconColor : Theme.surfaceText;
     }
 
     function connectivityIconOpacity(type) {
@@ -646,7 +647,7 @@ Item {
                 fontSize: root.textSize
                 hovered: groupArea.containsMouse
                 meterStyle: root.controller.batteryStyle
-                levelColors: (root.controller.barConfig?.batteryColorMode ?? "theme") === "level"
+                colorMode: root.controller.barConfig?.batteryColorMode ?? SettingsData.barConfigDefault("batteryColorMode")
             }
 
             Grid {
@@ -720,15 +721,17 @@ Item {
                         Behavior on x {
                             enabled: !root.suppressTrayShiftAnimation && !group.vertical
                             NumberAnimation {
-                                duration: Theme.shortDuration
-                                easing.type: Easing.OutCubic
+                                duration: Theme.expressiveDurations.expressiveFastSpatial
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Theme.expressiveCurves.expressiveFastSpatial
                             }
                         }
                         Behavior on y {
                             enabled: !root.suppressTrayShiftAnimation && group.vertical
                             NumberAnimation {
-                                duration: Theme.shortDuration
-                                easing.type: Easing.OutCubic
+                                duration: Theme.expressiveDurations.expressiveFastSpatial
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Theme.expressiveCurves.expressiveFastSpatial
                             }
                         }
                     }
@@ -746,9 +749,7 @@ Item {
                             id: trayHighlightBg
                             anchors.fill: parent
                             radius: Theme.fullRadius(width, height)
-                            color: trayMouseArea.pressed
-                                ? Theme.withAlpha(Theme.surfaceText, Theme.stateLayerPressed)
-                                : (trayItemRoot.hovered ? Theme.surfaceTextHover : "transparent")
+                            color: trayMouseArea.pressed ? Theme.withAlpha(Theme.surfaceText, Theme.stateLayerPressed) : (trayItemRoot.hovered ? Theme.surfaceTextHover : "transparent")
                             border.width: dragHandler.dragging ? Theme.outlineWidthFocused : 0
                             border.color: Theme.primary
                             opacity: dragHandler.dragging ? 0.8 : 1.0
@@ -899,9 +900,7 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.fullRadius(width, height)
-                    color: caretArea.pressed
-                        ? Theme.withAlpha(Theme.surfaceText, Theme.stateLayerPressed)
-                        : (caretRoot.hovered ? Theme.surfaceTextHover : "transparent")
+                    color: caretArea.pressed ? Theme.withAlpha(Theme.surfaceText, Theme.stateLayerPressed) : (caretRoot.hovered ? Theme.surfaceTextHover : "transparent")
                 }
 
                 DIcon {
@@ -1086,6 +1085,8 @@ Item {
                     "background": false
                 }, barWidget.entry)
                 spacerSize: barWidget.entry.size ?? 20
+                // Layout entries keep the bare widget id; the slot keeps repeated widgets apart, as on a bar.
+                instanceId: barWidget.entry.id + "_" + barWidget.slotIndex
                 occurrenceOrder: barWidget.slotIndex
                 components: barWidget.support?.factory.componentMap ?? null
                 axis: barWidget.support?.axis ?? null

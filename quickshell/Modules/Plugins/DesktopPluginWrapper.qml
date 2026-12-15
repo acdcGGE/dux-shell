@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Wayland
 import qs.Common
 import qs.Services
+import qs.Widgets
 
 Item {
     id: root
@@ -25,20 +26,35 @@ Item {
     // content, present a transparent frame, then unmap.
     readonly property bool contentShowing: widgetEnabled && content.activeComponent !== null && (!showOnOverviewOnly || overviewActive)
     property bool surfaceLingering: false
+    property bool awaitingFrame: false
+
+    function settlePendingFrame() {
+        if (!awaitingFrame)
+            return;
+        awaitingFrame = false;
+        DesktopWidgetRegistry.pendingRestores = Math.max(0, DesktopWidgetRegistry.pendingRestores - 1);
+    }
+
+    Component.onDestruction: settlePendingFrame()
 
     onContentShowingChanged: {
         if (contentShowing) {
             lingerTimer.stop();
             surfaceLingering = false;
+            if (DesktopWidgetRegistry.restoring && !awaitingFrame && !frameGate.ready) {
+                awaitingFrame = true;
+                DesktopWidgetRegistry.pendingRestores += 1;
+            }
             return;
         }
+        settlePendingFrame();
         surfaceLingering = true;
         lingerTimer.restart();
     }
 
     Timer {
         id: lingerTimer
-        interval: 64
+        interval: Timing.settleShort
         onTriggered: root.surfaceLingering = false
     }
 
@@ -98,7 +114,7 @@ Item {
             anchors.fill: parent
             enabled: CompositorService.desktopContextMenuEnabled
             acceptedButtons: Qt.RightButton
-            onClicked: mouse => PopoutService.desktopContextMenu?.openForWidget(root.screen, geometry.widgetX + mouse.x, geometry.widgetY + mouse.y, root.instanceId)
+            onClicked: mouse => PopoutService.desktopMenu()?.openForWidget(root.screen, geometry.widgetX + mouse.x, geometry.widgetY + mouse.y, root.instanceId)
         }
 
         DesktopWidgetContent {
@@ -111,6 +127,15 @@ Item {
             instanceData: root.instanceData
             screen: root.screen
             geometry: geometry
+        }
+
+        SurfaceFrameGate {
+            id: frameGate
+            surfaceVisible: root.contentShowing
+            onReadyChanged: {
+                if (ready)
+                    root.settlePendingFrame();
+            }
         }
     }
 }

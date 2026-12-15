@@ -60,10 +60,24 @@ Column {
         }
 
         SettingsToggleRow {
+            visible: root.controls && root.page.value("mediaShowLyrics") && root.page.value("mediaAdaptiveWidthEnabled")
+            text: I18n.tr("Adaptive lyrics width", "Media player option that resizes the pill to fit each lyric line instead of keeping the full width")
+            checked: root.page.value("mediaAdaptiveLyricsWidth")
+            onToggled: checked => root.page.set("mediaAdaptiveLyricsWidth", checked)
+        }
+
+        SettingsToggleRow {
             visible: root.controls && root.page.value("mediaShowLyrics")
             text: I18n.tr("Smooth lyrics highlight", "Media player option that fills each sung word gradually instead of highlighting it at once")
             checked: root.page.value("mediaSmoothLyrics")
             onToggled: checked => root.page.set("mediaSmoothLyrics", checked)
+        }
+
+        SettingsToggleRow {
+            visible: root.controls && root.page.value("mediaShowLyrics")
+            text: I18n.tr("Scroll lyrics", "Media player option that moves a lyric line too wide for the pill instead of clipping it")
+            checked: root.page.value("mediaScrollLyrics")
+            onToggled: checked => root.page.set("mediaScrollLyrics", checked)
         }
 
         SettingsToggleRow {
